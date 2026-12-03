@@ -452,7 +452,7 @@ function niceTime(t) {
     </div>
 
     <h3 class="ch-title" style="margin-top: var(--cds-gap-lg)">Food log</h3>
-    <p class="note">Each meal with its macros, a total for each day, and a total for each week. Calories and macros are what you entered in the form. Sodium is in mg: a ? means it was left blank, and a + on a day total means it's missing those, so the real number is higher. Aim for 1,500 to 2,300 mg, kept steady day to day.</p>
+    <p class="note">Each meal with its macros, a total for each day, and a total for each week. Calories and macros are what you entered in the form. Sodium is in mg: a ? means it was left blank, and a + on a day total means it's missing those, so the real number is higher. Aim for about 1,000 mg a day (set with Quinlen, Nov 24), kept steady day to day.</p>
     <div class="daylog" data-draw="food-days" data-source="food-log daily-food food-weeks"></div>
     </div>
   </details>
@@ -1691,14 +1691,15 @@ window.__startPage = function () {
     description: 'Each logged day paired with the next morning\'s weigh-in, and how much that weigh-in changed from the one before it.',
     fn: (dailyFood, weighIns) => {
       const w = weighIns.map((d) => ({ date: d.date, lb: Number(d.weight_lb) })).sort((a, b) => (a.date < b.date ? -1 : 1));
+      const food = new Map(dailyFood.map((d) => [d.date, d]));
       const out = [];
-      for (const d of dailyFood) {
-        const next = d3.utcFormat('%Y-%m-%d')(d3.utcDay.offset(new Date(d.date + 'T12:00:00Z'), 1));
-        const i = w.findIndex((x) => x.date === next);
-        if (i < 1) continue;
-        const prev = w[i - 1];
+      // Every weigh-in after the first gets a row; food columns are blank when the day before wasn't logged
+      for (let i = 1; i < w.length; i++) {
+        const next = w[i].date, prev = w[i - 1];
+        const before = d3.utcFormat('%Y-%m-%d')(d3.utcDay.offset(new Date(next + 'T12:00:00Z'), -1));
+        const d = food.get(before);
         const gap = Math.round((Date.parse(next) - Date.parse(prev.date)) / 864e5);
-        out.push({ weigh_date: next, date: d.date, calories: d.calories, protein_g: d.protein_g, carbs_g: d.carbs_g, next_weight_lb: w[i].lb, change_lb: +(w[i].lb - prev.lb).toFixed(1), gap_days: gap });
+        out.push({ weigh_date: next, date: before, has_food: !!d, calories: d ? d.calories : null, protein_g: d ? d.protein_g : null, carbs_g: d ? d.carbs_g : null, next_weight_lb: w[i].lb, change_lb: +(w[i].lb - prev.lb).toFixed(1), gap_days: gap });
       }
       return out;
     },
@@ -1713,7 +1714,7 @@ window.__startPage = function () {
   dash.draw('fw-summary', (el) => {
     const s = dash.data('food-weight');
     if (s.status !== 'ok') { el.textContent = '–'; return; }
-    const rows = s.data;
+    const rows = s.data.filter((r) => r.has_food);
     if (rows.length < 2) {
       el.textContent = rows.length
         ? 'Only 1 day so far has a weigh-in the next morning. Weigh in each morning and this fills in.'
@@ -1783,7 +1784,7 @@ window.__startPage = function () {
     const bw = Math.min(32, x.bandwidth());
     const calColor = (r) => (r.calories > CAL_MAX ? PALETTE[2] : r.calories >= CAL_LOW ? PALETTE[1] : PALETTE[0]);
     svg.append('g').selectAll('rect').data(pts).join('rect')
-      .attr('x', (r) => cx(r) - bw / 2).attr('width', bw).attr('y', (r) => yC(r.calories)).attr('height', (r) => yC(0) - yC(r.calories))
+      .attr('x', (r) => cx(r) - bw / 2).attr('width', bw).attr('y', (r) => yC(r.calories || 0)).attr('height', (r) => (r.has_food ? yC(0) - yC(r.calories) : 0))
       .attr('rx', 4).attr('fill', calColor).attr('fill-opacity', 0.55);
     svg.append('line').attr('x1', mL).attr('x2', W - mR).attr('y1', yC(TARGET)).attr('y2', yC(TARGET))
       .attr('stroke', 'var(--cds-chart-reference)').attr('stroke-width', 1.5).attr('stroke-dasharray', '4 4');
@@ -1805,7 +1806,7 @@ window.__startPage = function () {
         tip.selectAll('*').remove();
         tip.append('div').attr('class', 'd').text(`Weigh-in ${dayName(r.weigh_date)}`);
         tip.append('div').text(`Weight: ${r.next_weight_lb.toFixed(1)} lb (${r.change_lb > 0 ? '+' : ''}${r.change_lb.toFixed(1)}${r.gap_days > 1 ? ` over ${r.gap_days} days` : ''})`);
-        tip.append('div').text(`Day before: ${fmtInt(r.calories)} calories, ${fmtG(r.protein_g)} g protein, ${fmtG(r.carbs_g)} g carbs`);
+        tip.append('div').text(r.has_food ? `Day before: ${fmtInt(r.calories)} calories, ${fmtG(r.protein_g)} g protein, ${fmtG(r.carbs_g)} g carbs` : 'Day before: food not logged');
         const tw = tip.node().offsetWidth;
         const px = (cx(r) / W) * el.clientWidth;
         tip.style('left', `${Math.min(Math.max(0, px - tw / 2), el.clientWidth - tw)}px`).style('top', '0px').style('opacity', 1);
@@ -1821,10 +1822,10 @@ window.__startPage = function () {
       tr.dataset.key = r.weigh_date;
       const ch = mkEl('td', 'n', `${r.change_lb > 0 ? '+' : ''}${r.change_lb.toFixed(1)}${r.gap_days > 1 ? ` (${r.gap_days} days)` : ''}`);
       ch.style.color = r.change_lb > 0 ? 'var(--color-warn)' : r.change_lb < 0 ? 'var(--color-ok)' : '';
-      const cal = mkEl('td', 'n', fmtInt(r.calories));
-      if (r.calories > CAL_MAX) cal.style.color = 'var(--color-bad)';
+      const cal = mkEl('td', 'n', r.has_food ? fmtInt(r.calories) : '—');
+      if (r.has_food && r.calories > CAL_MAX) cal.style.color = 'var(--color-bad)';
       tr.append(mkEl('td', '', dayName(r.weigh_date) + (r.weigh_date === todayStr ? ' (today)' : '')), mkEl('td', 'n', r.next_weight_lb.toFixed(1)), ch,
-        cal, mkEl('td', 'n', d3.format('.1f')(r.protein_g)), mkEl('td', 'n', d3.format('.1f')(r.carbs_g)));
+        cal, mkEl('td', 'n', r.has_food ? d3.format('.1f')(r.protein_g) : '—'), mkEl('td', 'n', r.has_food ? d3.format('.1f')(r.carbs_g) : '—'));
       tb.append(tr);
     }
   });
